@@ -1,35 +1,37 @@
-# File Master Server
+# 🗄️ File Master Server
 
-**A lightweight, self-hosted file and attachment server**: manage files, create expiring shares, process media on demand, schedule low-overhead backups, and monitor health—standalone or paired with the [Obsidian File Master plugin](https://github.com/weichen-ink/file-master) and PicList.
+**轻量自建文件与附件管理服务端**：集文件存储、外链分享、媒体处理、定时备份与状态监控于一体，可独立作为私有文件库使用，也可无缝对接 [Obsidian File Master 插件](https://github.com/weichen-ink/file-master) 与 PicList。
 
-[简体中文](README.zh-CN.md) · **English** · [Obsidian Plugin](https://github.com/weichen-ink/file-master) · [Changelog](CHANGELOG.md)
-
----
-
-## Why File Master Server?
-
-Instead of relying on third-party image hosts or heavy cloud suites, File Master Server gives you a **clean, self-owned file backend built for long-term maintenance**:
-- **You own your files**: originals stay organized by year/month on disk without lock-in or heavy external databases.
-- **Non-destructive media processing**: WebP variants and watermarks are generated and cached separately—originals in `storage/raw/` stay untouched.
-- **Graceful file renames**: renaming a file keeps an alias grace period for old URLs so published blog posts don't immediately 404.
-- **Built-in operations**: low-CPU scheduled backups, `rclone` sync, Bark notifications, recycle bin recovery, and a configurable `/api/health` endpoint come out of the box.
+**简体中文** · [English](README.en.md) · [Obsidian 插件](https://github.com/weichen-ink/file-master) · [更新记录](CHANGELOG.md)
 
 ---
 
-## Core Capabilities
+## 🎯 为什么选择 File Master Server？
 
-- **File Library & Browser**: filter by directory, type, search query, and sort by date, name, size, or views; switch between grid and list views with zoomable previews.
-- **Media Processing (Compression + Adaptive Watermarks)**: automatic WebP conversion, max-width resizing, and image/text/tiled watermarks with auto-contrast and live console preview.
-- **Safety & Deduplication**: SHA-256 deduplication on upload, file lock protection, safe renames with URL alias grace periods (renamed target filenames stay permanently reserved even after deletion to prevent historic link hijacking), and a recycle bin for accidental deletions.
-- **Expiring & Self-Checked Shares**: generate share links bound to the original file's SHA-256 with custom expiration dates and download limits, revocable anytime. If the underlying file is deleted or overwritten, the share link automatically invalidates, and the **Shares** console page provides one-click status verification and invalid-link cleanup. Limited shares deliver whole files without byte-range resume; unlimited shares support resume.
-- **Operations & Monitoring**: runtime status overview, CPU-throttled `.tar.gz` backups (with `rclone` sync and Bark alerts), one-click updates, and a read-only `/api/health` endpoint.
-- **Themes & Languages**: English and Simplified Chinese UI with light, dark, and system theme support.
+相比单纯的图床或网盘，File Master Server 专注于**“长期可维护、低心智负担”的个人/团队文件基础设施**：
+- **数据完全掌握在自己手里**：原文件按年月清晰存放在本地磁盘，不依赖第三方图床，也不绑定复杂数据库；
+- **原文件与优化版本分离**：WebP 压缩与水印按需生成并缓存，原文件始终保持纯净，随时可重新生成或下载；
+- **改名不怕旧链接立刻失效**：服务端重命名文件后自动保留旧路径别名宽限期，已发布的博客/文档不会突然 404；
+- **内置运维闭环**：定时备份、rclone 异地同步、Bark 通知、回收站与 `/api/health` 监控接口开箱即用。
 
 ---
 
-## Deployment
+## ✨ 核心能力
 
-### Option 1: Docker Compose (Recommended)
+| 模块 | 能力说明 |
+| --- | --- |
+| 📁 **文件管理与检索** | 按目录、类型、关键词及时间/大小/访问量排序浏览；网格与列表视图切换，支持大图缩放与拖拽预览 |
+| 🖼️ **媒体处理（WebP + 水印）** | 自动 WebP 转换、最大宽度限制，以及图片/文字/平铺水印（支持根据图片亮度自动切换深浅色，后台实时预览） |
+| 🛡️ **安全与去重机制** | 上传自动 SHA-256 去重；支持文件锁定防删、安全重命名（旧路径宽限期 + 目标名永久保留防劫持）与回收站还原 |
+| 🔗 **外链分享与状态自检** | 绑定原文件 SHA-256 指纹的独立分享链接，支持过期时间与下载次数限制；原文件变更自动失效，支持一键自检清理 |
+| ⚙️ **运维管理与监控** | 运行状态面板、低 CPU 占用的定时/手动打包备份（支持 `rclone` 同步与 Bark 推送）、GitHub 在线更新与 `/api/health` |
+| 🌍 **多端与多语言** | 支持简体中文与 English，支持亮色、暗色及跟随系统主题 |
+
+---
+
+## 🚀 快速部署
+
+### 方式一：Docker Compose（推荐）
 
 ```bash
 git clone https://github.com/weichen-ink/file-master-server.git
@@ -39,15 +41,15 @@ sudo chown -R 1000:1000 config storage data
 docker compose up -d --build
 ```
 
-The container runs as the non-root `node` user (UID/GID 1000:1000). On Linux with rootful Docker, prepare writable bind directories **before the first start and after an upgrade or restore**. Compose refuses to create missing host directories. For rootless Docker or custom UID mapping, assign ownership to the mapped host user instead. When upgrading, first preserve any old configuration as described in the [deployment guide](docs/DEPLOYMENT.md#english), then set ownership and start the container.
+容器以非 root 的 `node` 用户（UID/GID 1000:1000）运行。在 Linux 常规 rootful Docker 下，**首次启动、升级或恢复后都需先准备可写的挂载目录**；Compose 不会自动创建缺失的宿主机目录。rootless Docker 或自定义 UID 映射需将属主设置为映射后的宿主机用户。升级时先按[部署说明](docs/DEPLOYMENT.md)保留旧配置，再设置目录属主并启动。
 
-Open `http://localhost:3210/setup` (replace `localhost` with your server address for remote deployments) to finish initial setup.
+启动后打开 `http://localhost:3210/setup`（远程部署请将 `localhost` 替换为服务器地址）完成初始化设置。
 
-> After setup, follow the [deployment guide](docs/DEPLOYMENT.md#english) to persist your configuration and storage volumes across container updates.
+> 初始化后请参考[部署说明](docs/DEPLOYMENT.md)确认挂载目录与配置持久化，确保升级容器时文件与配置不丢失。
 
-### Option 2: Node.js
+### 方式二：Node.js 直接运行
 
-Requires **Node.js 20** (`>= 20.9.0`) or later:
+需要 **Node.js 20**（`>= 20.9.0`）或更新版本：
 
 ```bash
 git clone https://github.com/weichen-ink/file-master-server.git
@@ -56,11 +58,11 @@ npm ci
 npm start
 ```
 
-Open `http://localhost:3210/setup` to finish setup.
+打开 `http://localhost:3210/setup` 完成初始化。
 
-### Option 3: Background Service with PM2
+### 方式三：PM2 后台守护
 
-For Node.js deployments that stay running after closing your terminal (run inside the project directory after `npm ci`; stop `npm start` with `Ctrl+C` first if running):
+适合希望关闭终端后服务持续运行的 Node.js 部署（完成克隆与 `npm ci` 后在项目目录执行；若已运行 `npm start` 请先 `Ctrl+C` 停止）：
 
 ```bash
 npm install -g pm2
@@ -68,41 +70,41 @@ npm run pm2
 pm2 save
 ```
 
-The PM2 process name is `fms` on port `3210`. Run `pm2 startup` and follow its instructions to enable auto-start on reboot.
+服务名称为 `fms`，默认端口 `3210`。如需开机自启，执行 `pm2 startup` 并按终端提示完成配置。
 
-| Action | Command |
+| 操作 | 命令 |
 | --- | --- |
-| Check status | `pm2 status fms` |
-| View logs | `pm2 logs fms` |
-| Restart | `pm2 restart fms` |
-| Stop | `pm2 stop fms` |
+| 查看运行状态 | `pm2 status fms` |
+| 查看运行日志 | `pm2 logs fms` |
+| 重启服务 | `pm2 restart fms` |
+| 停止服务 | `pm2 stop fms` |
 
 > [!TIP]
-> **Chinese Text Watermarks on Linux**: If you render Chinese text watermarks on a Linux VPS, install CJK fonts to avoid tofu boxes: `sudo apt-get install -y fonts-noto-cjk fonts-wqy-zenhei fontconfig` (or equivalent for your distro). Containers built from the included `Dockerfile` ship with CJK fonts pre-installed.
+> **Linux 中文文字水印字体提示**：若在 Linux/VPS 环境中使用中文文字水印，请安装中文字体包以避免渲染为方块：`sudo apt-get install -y fonts-noto-cjk fonts-wqy-zenhei fontconfig`。使用最新 `Dockerfile` 构建的容器已内置中文字体。
 
 ---
 
-## Quick Start
+## ⚡ 开始使用
 
-1. Open the admin console (default `/admin`) to upload, browse, and share files.
-2. To connect **Obsidian File Master** or **PicList**, copy your site URL and API token from **Settings → Site settings** (HTTPS is recommended for public deployments).
-3. This is version **1.2.8**; when connecting Obsidian, use plugin version **1.2.9 or later**.
+1. 访问管理后台（默认 `/admin`），即可直接上传、浏览与分享文件。
+2. 若需接入 **Obsidian File Master** 或 **PicList**，前往 **系统设置 → 站点设置** 复制站点地址与上传 API 令牌（公网环境建议配合 HTTPS 反向代理）。
+3. 当前版本为 **1.2.8**，连接 Obsidian 时请使用插件版本 **1.2.9 及以上**。
 
 ---
 
-## External Monitoring (`/api/health`)
+## 📊 接入第三方监控（`/api/health`）
 
-In **Site settings → Monitoring**, enable the endpoint, select the groups you want to expose, and save. Copy the endpoint URL into Uptime Kuma or any monitoring tool (no auth required; only selected groups are exposed, and you can preview the JSON in settings):
+在 **系统设置 → 站点设置 → 监控接入** 中开启接口，按需勾选要公开的状态分组并保存，即可将固定端点填入 Uptime Kuma 等监控工具（无需登录或令牌，且只暴露勾选字段，可在设置页先预览 JSON）：
 
 ```bash
 curl https://your-site.example/api/health
 ```
 
-- **Available groups**: service status, CPU & memory, storage usage, file counts, and backup status.
-- **Status codes**: `200` when available, `503` when core storage is unavailable, and `404` when the endpoint is disabled.
-- **Polling**: recommended every 30–60s (resources refresh at most every 15s, backup status every 5s, storage/file counts every 60s; unreadable groups report `status: "unknown"`).
-- Set `language: en` or `language: zh` in `config.yaml` to control startup terminal log language independently from browser UI language.
+- **可选分组**：服务运行状态、CPU 与内存、存储占用、文件数量、备份状态。
+- **状态码约定**：`200` 表示服务正常，`503` 表示核心存储不可用；关闭接口后返回 `404`。
+- **采集与刷新频率**：建议每 30–60 秒轮询一次（资源数据最多每 15 秒刷新，备份状态每 5 秒刷新，存储与文件统计每 60 秒刷新；无法采集的分组会标记为 `status: "unknown"`）。
+- 在 `config.yaml` 中设置 `language: zh` 或 `language: en` 可指定服务端启动终端日志语言，与浏览器语言互不影响。
 
 ---
 
-[File conflict API and recovery](docs/FILE-CONFLICTS.md) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/weichen-ink/file-master-server/issues) · [MIT license](LICENSE)
+[同名冲突 API 与恢复机制](docs/FILE-CONFLICTS.md) · [更新记录](CHANGELOG.md) · [问题反馈](https://github.com/weichen-ink/file-master-server/issues) · [MIT 许可证](LICENSE)
