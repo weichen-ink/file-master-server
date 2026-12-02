@@ -1,6 +1,9 @@
 import { getTheme } from "../theme.mjs";
+import { openImagePreview } from "./viewer.mjs";
 import { mountClientIntegration } from "./operations.mjs";
-import { schemas, sectionValues, sectionPatch } from "./settings-schema.mjs";
+import {
+  schemas, sectionValues, sectionPatch, watermarkDefaults, watermarkStyles, watermarkStyleFields,
+} from "./settings-schema.mjs";
 import { t } from "../locale.mjs";
 import {
   e,
@@ -18,7 +21,8 @@ import {
 function fieldHtml(def, value) {
   const attrs = `id="f_${e(def.key)}" name="${e(def.key)}" ${def.required ? "required" : ""}`;
   if(def.type==='checkbox')return `<div class="field monitor-option" data-field="${e(def.key)}"><label class="check"><input ${attrs} type="checkbox" ${value?'checked':''}><span>${e(t(def.label))}</span></label></div>`;
-  const options = def.options?.map(([v,key])=>`<option value="${e(v)}" ${String(v)===String(value)?"selected":""}>${e(t(key))}</option>`).join("");
+  const options = def.options?.map(([optionValue, label, disabled]) => `<option value="${e(optionValue)}"
+    ${String(optionValue) === String(value) ? "selected" : ""} ${disabled ? "disabled" : ""}>${e(t(label))}</option>`).join("");
   const secret=def.type==='password';
   const input=`<input ${attrs} type="${def.type}" value="${e(value)}" ${secret?`autocomplete="${def.key==='password'?'new-password':'off'}" spellcheck="false" placeholder="${e(t('secretKeep'))}"`:""} ${def.min!=null?`min="${def.min}"`:""} ${def.max!=null?`max="${def.max}"`:""} ${def.step!=null?`step="${def.step}"`:""}>`;
   const toggle=secret?`<button type="button" class="secret-toggle" data-action="toggle-secret" data-key="${e(def.key)}" title="${e(t('btnShowSecret'))}" aria-label="${e(t('btnShowSecret'))} · ${e(t(def.label))}" aria-pressed="false">${icon('eye')}</button>`:"";
@@ -26,21 +30,102 @@ function fieldHtml(def, value) {
   const test=def.key==='rclone_target'?button('testConnection','test-rclone'):def.key==='bark_url'?button('testPush','test-bark'):def.key==='api_token'?button('copyCurrentToken','copy-current-token','secondary','copy'):"";
   return `<div class="field" data-field="${e(def.key)}"><label for="f_${e(def.key)}">${e(t(def.label))}</label>${def.type==='select'?`<select ${attrs}>${options}</select>`:`<div class="input-row">${control}${test}</div>`}${def.help?`<small class="muted">${e(t(def.help))}</small>`:""}<span class="field-error" id="error_${e(def.key)}"></span></div>`;
 }
-const samplePreview = () => `<aside class="watermark-preview"><h3>${e(t("watermarkPreview"))}</h3><label class="sr-only" for="sample-select">${e(t("chooseSample"))}</label><select id="sample-select"><option value="">${e(t("chooseSample"))}</option></select><div id="sample-output" class="sample-output">${icon("image")}</div><p id="sample-state" class="muted" role="status"></p></aside>`;
-const watermarkFontTipHtml = () => `<div class="watermark-font-tip notice" id="watermark-font-tip"><div class="watermark-font-tip-header"><strong>💡 ${e(t("watermarkFontTipTitle"))}</strong></div><p class="watermark-font-tip-text">${e(t("watermarkFontTipDesc"))}</p><div class="watermark-font-tip-cmds"><div class="watermark-cmd-row"><span class="watermark-cmd-label">Debian / Ubuntu:</span><div class="watermark-cmd-code"><code>apt install -y fonts-noto-cjk fonts-wqy-zenhei</code><button type="button" class="icon-button" data-action="copy-font-cmd" data-cmd="apt install -y fonts-noto-cjk fonts-wqy-zenhei" title="${e(t("copy"))}" aria-label="${e(t("copy"))}">${icon("copy")}</button></div></div><div class="watermark-cmd-row"><span class="watermark-cmd-label">Alpine (Docker):</span><div class="watermark-cmd-code"><code>apk add font-noto-cjk</code><button type="button" class="icon-button" data-action="copy-font-cmd" data-cmd="apk add font-noto-cjk" title="${e(t("copy"))}" aria-label="${e(t("copy"))}">${icon("copy")}</button></div></div></div></div>`;
-function sectionFields(name,state,ctx) {
+const watermarkSamples = [
+  ["light", "watermarkSampleLight"],
+  ["dark", "watermarkSampleDark"],
+];
+
+function samplePreview(style) {
+  return `<aside class="watermark-preview" data-preview-style="${style}" aria-label="${e(t("watermarkPreview"))}">
+    <button type="button" class="watermark-sample-image" disabled
+      aria-label="${e(t("largePreview"))}" title="${e(t("largePreview"))}">${icon("image")}</button>
+    <div class="watermark-sample-switch" role="group" aria-label="${e(t("chooseSample"))}">
+      ${watermarkSamples.map(([sample, label], index) => `
+        <button type="button" class="watermark-sample-choice" data-preview-sample="${sample}" aria-pressed="${index === 0}">
+          ${e(t(label))}
+        </button>`).join("")}
+    </div>
+    <p class="muted" role="status"></p>
+  </aside>`;
+}
+
+function watermarkHelpHtml(id, emoji, title, description, details) {
+  return `<section class="watermark-help" aria-labelledby="${id}">
+    <h4 id="${id}"><span aria-hidden="true">${emoji}</span> ${e(t(title))}</h4>
+    <p>${e(t(description))}</p>
+    ${details}
+  </section>`;
+}
+
+function watermarkNotesHtml() {
+  const commands = [
+    ["Debian / Ubuntu", "apt install -y fonts-noto-cjk fonts-wqy-zenhei"],
+    ["Alpine (Docker)", "apk add font-noto-cjk"],
+  ];
+  const urlHelp = watermarkHelpHtml("watermark-url-title", "🔗", "watermarkUrlTitle", "cardWmGuideDesc", `
+    <ul class="watermark-url-guide">
+      ${[...watermarkStyles, ["1", "watermarkForce"], ["0", "watermarkWithout"]].map(([value, label]) =>
+        `<li><code>?wm=${value}</code><span>${e(t(label))}</span></li>`
+      ).join("")}
+    </ul>
+    <p>
+      ${e(t("watermarkUrlExample"))} <code>photo.jpg?wm=tile</code> · ${e(t("watermarkUrlAppend"))} <code>&amp;wm=tile</code>
+    </p>
+    <p>${e(t("watermarkUrlAliases"))}</p>`);
+  const fontHelp = watermarkHelpHtml("watermark-font-title", "💡", "watermarkFontTipTitle", "watermarkFontTipDesc", `
+    <ul class="watermark-font-commands">${commands.map(([platform, command]) => `
+      <li class="watermark-cmd-row">
+        <span class="watermark-cmd-label">${e(platform)}</span>
+        <span class="watermark-cmd-code">
+          <code>${e(command)}</code>
+          <button type="button" class="icon-button" data-action="copy-font-cmd" data-cmd="${e(command)}"
+            title="${e(t("copy"))}" aria-label="${e(t("copy"))} · ${e(platform)}">${icon("copy")}</button>
+        </span>
+      </li>`).join("")}</ul>`);
+  return `<aside class="watermark-notes" aria-labelledby="watermark-notes-title">
+    <h3 id="watermark-notes-title">${e(t("watermarkNotes"))}</h3>
+    ${urlHelp}
+    ${fontHelp}
+  </aside>`;
+}
+function sectionFields(name,state,ctx, installedFonts) {
   const render=keys=>keys.map(key=>schemas[name].find(def=>def.key===key)).filter(Boolean).map(def=>fieldHtml(def,state.draft[def.key])).join('');
   const section=(title,keys,extra="",id="")=>`<section ${id?`id="${id}" `:""}class="panel form-section"><h2>${e(t(title))}</h2><div class="fields">${render(keys)}${extra}</div></section>`;
   if(name==='site') {
     const nav=`<nav class="settings-anchors" aria-label="${e(t('site'))}">${[['sec-identity','siteIdentity'],['sec-account','accountAccess'],['sec-links','fileLinks'],['sec-monitor','monitorTitle']].map(([id,key])=>`<a class="settings-anchor" href="#${id}" data-anchor="${id}">${e(t(key))}</a>`).join('')}</nav>`;
     return nav + section('siteIdentity',['site_name'], `<div class="field"><label for="appearance-select">${e(t('theme'))}</label><select id="appearance-select" data-theme-select>${[['auto','themeAuto'],['light','themeLight'],['dark','themeDark']].map(([value,label])=>`<option value="${value}" ${getTheme()===value?'selected':''}>${e(t(label))}</option>`).join('')}</select></div>${render(['language','port','base_url'])}`,'sec-identity') + section('accountAccess',['username','password','admin_path','max_login_attempts','api_token'],'','sec-account') + section('fileLinks',['raw_secret_path','pub_secret_path','card_copy_format','rename_alias_days','trash_retention_days'],'','sec-links') + `<section id="sec-monitor" class="panel form-section monitoring-settings"><h2>${e(t('monitorTitle'))}</h2><p class="muted">${e(t('monitorAccessHelp'))}</p><div class="fields">${render(['monitor_enabled'])}</div><div id="monitor-details"><h3>${e(t('monitorOutput'))}</h3><div class="monitor-options">${render(['monitor_service','monitor_resources','monitor_storage','monitor_files','monitor_backup'])}</div><div class="field monitor-endpoint"><label for="monitor-url">${e(t('monitorEndpoint'))}</label><div class="input-row"><input id="monitor-url" readonly value="${e(ctx.config.base_url+'/api/health')}">${button('copy','copy-monitor-url','secondary','copy')}</div><small class="muted">${e(t('monitorAuthHelp'))}</small></div><div class="monitor-preview-action">${button('monitorPreview','preview-monitor')}<small id="monitor-preview-hint" class="muted"></small></div></div></section>`;
   }
-  if(name==='media') {
-    const wmFields = schemas.watermark.map(def => {
-      const html = fieldHtml(def, state.draft[def.key]);
-      return def.key === 'watermark_font' ? html + watermarkFontTipHtml() : html;
-    }).join('');
-    return section('compression',schemas.compression.map(def=>def.key)) + `<section class="panel form-section"><h2>${e(t('watermark'))}</h2><div class="watermark-workspace"><div class="fields">${wmFields}</div>${samplePreview()}</div></section>`;
+  if (name === "media") {
+    const fields = defs => defs.map(def => {
+      const value = state.draft[def.key];
+      if (def.legacyKey !== "watermark_font") return fieldHtml(def, value);
+      const options = [...def.options, ...installedFonts.map(({ id, label }) => [id, label])];
+      if (value && !options.some(([id]) => id === value)) options.unshift([value, "watermarkUnavailableFont", true]);
+      return fieldHtml({ ...def, options }, value);
+    }).join("");
+    const styleSections = watermarkStyles.map(([style, label]) => `
+      <section class="watermark-style" aria-labelledby="watermark-style-${style}">
+        <h3 id="watermark-style-${style}">${e(t(label))}</h3>
+        <div class="watermark-style-layout">
+          <div class="fields">${fields(watermarkStyleFields[style])}</div>
+          ${samplePreview(style)}
+        </div>
+      </section>
+    `).join("");
+    return `
+      <section class="panel form-section media-compression">
+        <h2>${e(t("compression"))}</h2>
+        <div class="fields">${fields(schemas.compression)}</div>
+      </section>
+      <section class="panel form-section watermark-panel">
+        <h2>${e(t("watermark"))}</h2>
+        <section class="watermark-style watermark-defaults" aria-labelledby="watermark-defaults-title">
+          <h3 id="watermark-defaults-title">${e(t("watermarkDefaultSettings"))}</h3>
+          <div class="fields">${fields(watermarkDefaults)}</div>
+        </section>
+        <div class="watermark-styles">${styleSections}</div>
+        ${watermarkNotesHtml()}
+      </section>`;
   }
   return `<div class="fields">${schemas[name].map(def=>fieldHtml(def,state.draft[def.key])).join('')}</div>`;
 }
@@ -62,12 +147,14 @@ export async function mountSettings(ctx, root, route, signal) {
   if (name === "integration") return mountClientIntegration(ctx, root, signal);
   if (name === "advanced") return mountAdvanced(ctx, root, signal);
   if (name === "updates") return ctx.mountUpdates(root, signal);
+  const { fonts } = isMedia ? await ctx.api.watermarkFonts(signal).catch(() => ({ fonts: [] })) : { fonts: [] };
+  if (signal.aborted) return;
   const state = ctx.drafts.section(name, sectionValues(name, ctx.config));
   const stacked = name === "site" || name === "media";
-  const formHtml = `<form id="section-form" class="${stacked ? "settings-form-stack" : "panel"}" novalidate>${name === "backup" ? `<h2>${e(t("backupSettings"))}</h2>` : ""}${sectionFields(name,state,ctx)}<div id="section-error" role="alert"></div><footer class="save-bar"><strong id="save-state"></strong><div class="actions">${button("discard", "discard")}<button class="button primary" type="submit" id="save-section">${e(t("save"))}</button></div></footer></form>`;
+  const formHtml = `<form id="section-form" class="${stacked ? "settings-form-stack" : "panel"}" novalidate>${name === "backup" ? `<h2>${e(t("backupSettings"))}</h2>` : ""}${sectionFields(name,state,ctx,fonts)}<div id="section-error" role="alert"></div><footer class="save-bar"><strong id="save-state"></strong><div class="actions">${button("discard", "discard")}<button class="button primary" type="submit" id="save-section">${e(t("save"))}</button></div></footer></form>`;
   root.innerHTML =
     heading(name, help) +
-    `<div class="settings-layout"><div class="settings-content">${name === "backup" ? `<section class="panel" id="backup-runtime"></section>${formHtml}<section class="panel restore-guide"><h2>${e(t("restoreGuide"))}</h2><p>${e(t("restorePlain"))}</p></section>` : formHtml}</div></div>`;
+    `<div class="settings-layout${isMedia ? " media-settings-layout" : ""}"><div class="settings-content">${name === "backup" ? `<section class="panel" id="backup-runtime"></section>${formHtml}<section class="panel restore-guide"><h2>${e(t("restoreGuide"))}</h2><p>${e(t("restorePlain"))}</p></section>` : formHtml}</div></div>`;
   if (name === "site") {
     for (const link of root.querySelectorAll("[data-anchor]")) {
       link.addEventListener("click", (ev) => {
@@ -78,6 +165,7 @@ export async function mountSettings(ctx, root, route, signal) {
   }
   let schedulePreview = () => {};
   const form = root.querySelector("#section-form");
+  let lastEditedControl;
   const sync = () => {
     const dirtySet = new Set(ctx.drafts.dirtyKeys?.(name) || []);
     for (const def of schemas[name]) {
@@ -92,18 +180,13 @@ export async function mountSettings(ctx, root, route, signal) {
       form.querySelector('[data-action="preview-monitor"]').disabled=state.saving || ctx.drafts.dirty(name) || !ctx.config.monitoring?.enabled;
       form.querySelector('#monitor-preview-hint').textContent=ctx.drafts.dirty(name)?t('monitorSaveFirst'):'';
     }
-    if (isMedia) {
-      form.querySelector(".watermark-preview").hidden = !state.draft.watermark_enable;
-      const fontTip = form.querySelector("#watermark-font-tip");
-      if (fontTip) {
-        fontTip.hidden = !state.draft.watermark_enable || state.draft.watermark_type === "image";
-      }
+    const pending = state.saving || ctx.drafts.dirty(name);
+    const saveBar = form.querySelector(".save-bar");
+    if (isMedia && pending) saveBar.classList.add("preserve-save-space");
+    if (pending || !isMedia) {
+      root.querySelector("#save-state").textContent = t(state.saving ? "saving" : pending ? "unsaved" : "");
     }
-    root.querySelector("#save-state").textContent = t(
-      state.saving ? "saving" : ctx.drafts.dirty(name) ? "unsaved" : "",
-    );
-    form.querySelector(".save-bar").hidden =
-      !state.saving && !ctx.drafts.dirty(name);
+    saveBar.hidden = !pending;
     root.querySelector("#save-section").disabled =
       state.saving || !ctx.drafts.dirty(name);
     root.querySelector('[data-action="discard"]').disabled =
@@ -114,6 +197,7 @@ export async function mountSettings(ctx, root, route, signal) {
     (event) => {
       const def = schemas[name].find((f) => f.key === event.target.name);
       if (!def) return;
+      lastEditedControl = event.target;
       const raw = event.target.type==='checkbox'?event.target.checked:event.target.value;
       ctx.drafts.edit(
         name,
@@ -127,7 +211,7 @@ export async function mountSettings(ctx, root, route, signal) {
             : raw,
       );
       sync();
-      schedulePreview();
+      schedulePreview(def.key);
     },
     { signal },
   );
@@ -143,12 +227,14 @@ export async function mountSettings(ctx, root, route, signal) {
       if (name === 'security' || sensitiveKeys.some(key => state.draft[key] !== state.baseline[key])) {
         if (!(await confirm(t(name), t('connectionSettingsChange')))) return;
       }
+      const active = document.activeElement;
+      const focusTarget = isMedia && (active?.id === "save-section" ? lastEditedControl : active);
       state.saving = true;
       sync();
       root.querySelector("#section-error").textContent = "";
       try {
         const session = ctx.sessionVersion;
-        const data = await ctx.api.save(sectionPatch(name, state.draft), ctx.configRevision);
+        const data = await ctx.api.save(sectionPatch(name, state.draft, state.baseline), ctx.configRevision);
         ctx.acceptConfig(data, name, session);
         toast(t("configSaved"));
         ctx.drafts.accept(name, sectionValues(name, data.config));
@@ -158,7 +244,20 @@ export async function mountSettings(ctx, root, route, signal) {
         }
         await ctx.refreshStatus();
         ctx.invalidateFiles();
-        if (!signal.aborted) ctx.render();
+        if (signal.aborted) return;
+        if (!isMedia) {
+          ctx.render();
+          return;
+        }
+        // Keep the mounted form and previews so saving cannot reset scroll or sample selection.
+        for (const { key } of schemas.media) {
+          const control = form.elements.namedItem(key);
+          const savedValue = String(state.draft[key] ?? "");
+          if (control.value !== savedValue) {
+            control.value = savedValue;
+            schedulePreview(key);
+          }
+        }
       } catch (error) {
         if (!signal.aborted) {
           const isConflict = error.message === "CONFIG_CHANGED";
@@ -184,7 +283,12 @@ export async function mountSettings(ctx, root, route, signal) {
         }
       } finally {
         state.saving = false;
-        if (!signal.aborted) sync();
+        if (!signal.aborted) {
+          sync();
+          if (focusTarget?.isConnected && document.activeElement === document.body) {
+            focusTarget.focus({ preventScroll: true });
+          }
+        }
       }
     },
     { signal },
@@ -252,86 +356,88 @@ export async function mountSettings(ctx, root, route, signal) {
   }
   if (name === "backup")
     ctx.mountBackup(root.querySelector("#backup-runtime"), signal);
-  if (isMedia) {
-    const sampleData = await ctx.api.filesPage({ types: "image", limit: 30 }, { signal });
-    if (signal.aborted) return;
-    if (Number.isFinite(sampleData.allTotalCount)) ctx.syncFileCount?.(sampleData.allTotalCount);
-    const eligible = (sampleData.images || [])
-      .filter((i) => i.isProcessableImage)
-      .slice(0, 20);
-    const select = root.querySelector("#sample-select");
-    select.innerHTML += eligible
-      .map(
-        (item, index) =>
-          `<option value="${index}">${e(item.filename)}</option>`,
-      )
-      .join("");
-    let timer,
-      requestController,
-      objectUrl,
-      revision = 0;
-    const preview = async () => {
+  if (isMedia) schedulePreview = mountWatermarkPreviews(ctx, root, state, signal);
+}
+
+function mountWatermarkPreviews(ctx, root, state, signal) {
+  let queue = Promise.resolve();
+  const previews = watermarkStyles.map(([style]) => {
+    const card = root.querySelector(`[data-preview-style="${style}"]`);
+    const buttons = card.querySelectorAll("[data-preview-sample]");
+    const output = card.querySelector(".watermark-sample-image");
+    const status = card.querySelector('[role="status"]');
+    let selection = watermarkSamples[0];
+    let revision = 0;
+    let timer;
+    let objectUrl;
+    let previewBlob;
+    let previewLabel;
+
+    const refresh = (delay = 0) => {
       const current = ++revision;
-      requestController?.abort();
-      if (select.value === "" || !state.draft.watermark_enable) {
-        root.querySelector("#sample-output").innerHTML = icon("image");
-        return;
-      }
-      const item = eligible[Number(select.value)];
-      requestController = new AbortController();
-      const output = root.querySelector("#sample-output"),
-        status = root.querySelector("#sample-state");
-      status.textContent = t("renderingPreview");
-      try {
-        const compression = state.draft;
-        const watermark = state.draft;
-        const blob = await ctx.api.previewDraft(
-          {
-            year: item.year,
-            month: item.month,
-            filename: item.filename,
-            image_host: { ...compression, ...watermark },
-          },
-          requestController.signal,
-        );
-        if (signal.aborted || current !== revision) return;
-        if (objectUrl) URL.revokeObjectURL(objectUrl);
-        objectUrl = URL.createObjectURL(blob);
-        output.innerHTML = `<img src="${e(objectUrl)}" alt="${e(item.filename)}">`;
-        status.textContent = !compression.enable_optimization
-          ? t("optimizationOff")
-          : t("draftPreview");
-      } catch (error) {
-        if (
-          error.name !== "AbortError" &&
-          !signal.aborted &&
-          current === revision
-        )
-          status.textContent = error.message;
-      }
-    };
-    schedulePreview = () => {
       clearTimeout(timer);
-      requestController?.abort();
-      revision++;
-      timer = setTimeout(preview, 450);
+      status.textContent = t("renderingPreview");
+      status.classList.add("sr-only");
+      output.setAttribute("aria-busy", "true");
+      timer = setTimeout(() => {
+        queue = queue.then(async () => {
+          if (signal.aborted || current !== revision) return;
+          const [sample, label] = selection;
+          const { image_host: imageHost } = sectionPatch("media", state.draft, state.baseline);
+          imageHost.watermark_type = style;
+          imageHost.watermark_enable = true;
+          try {
+            const blob = await ctx.api.previewDraft({ sample, image_host: imageHost }, signal);
+            if (signal.aborted || current !== revision) return;
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+            previewBlob = blob;
+            previewLabel = t(label);
+            objectUrl = URL.createObjectURL(blob);
+            output.innerHTML = `<img src="${e(objectUrl)}" alt="${e(previewLabel)}">`;
+            output.disabled = false;
+            status.textContent = imageHost.enable_optimization ? "" : t("optimizationOff");
+            status.classList.toggle("sr-only", imageHost.enable_optimization);
+          } catch (error) {
+            if (!signal.aborted && current === revision) {
+              if (objectUrl) URL.revokeObjectURL(objectUrl);
+              objectUrl = undefined;
+              previewBlob = undefined;
+              output.disabled = true;
+              output.innerHTML = icon("image");
+              status.textContent = error.message;
+              status.classList.remove("sr-only");
+            }
+          } finally {
+            if (!signal.aborted && current === revision) output.removeAttribute("aria-busy");
+          }
+        });
+      }, delay);
     };
-    select.addEventListener("change", preview, { signal });
-    signal.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        requestController?.abort();
-        if (objectUrl) URL.revokeObjectURL(objectUrl);
-      },
-      { once: true },
-    );
-    if (eligible.length) {
-      select.value = "0";
-      preview();
-    } else
-      root.querySelector("#sample-state").textContent = t("noPreviewSample");
-  }
+
+    output.addEventListener("click", () => {
+      if (previewBlob) openImagePreview({ src: previewBlob, filename: previewLabel, signal, compact: true });
+    }, { signal });
+    buttons.forEach((button, index) => button.addEventListener("click", () => {
+      const sample = watermarkSamples[index];
+      if (sample === selection && (objectUrl || output.hasAttribute("aria-busy"))) return;
+      selection = sample;
+      for (const option of buttons) option.setAttribute("aria-pressed", String(option === button));
+      refresh();
+    }, { signal }));
+    signal.addEventListener("abort", () => {
+      clearTimeout(timer);
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    }, { once: true });
+    refresh();
+    return { style, refresh };
+  });
+
+  return key => {
+    const shared = key === "watermark_auto_contrast" || schemas.compression.some(def => def.key === key);
+    for (const { style, refresh } of previews) {
+      if (shared || watermarkStyleFields[style].some(def => def.key === key)) refresh(450);
+    }
+  };
 }
 
 async function mountAdvanced(ctx, root, signal) {

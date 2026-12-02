@@ -50,11 +50,14 @@ test("Section payloads enforce ownership and preserve valid zeroes", async () =>
   });
   assert.ok(!("password" in keep));
   assert.ok(!("api_token" in keep));
-  assert.equal(
-    sectionPatch("media", { watermark_margin: 0, max_width: 0 }).image_host
-      .watermark_margin,
-    0,
-  );
+  const { sectionValues } = await modules("features/settings-schema");
+  const baseline = sectionValues("media", { image_host: { watermark_margin: 24 } });
+  assert.equal(baseline.watermark_image_margin, 24);
+  assert.equal(baseline.watermark_text_margin, 24);
+  const media = sectionPatch("media", { ...baseline, watermark_text_margin: 0, max_width: 0 }, baseline);
+  assert.equal(media.image_host.watermark_text_margin, 0);
+  assert.equal(media.image_host.max_width, 0);
+  assert.ok(!("watermark_image_margin" in media.image_host));
 });
 
 test("Failed mutations cannot commit a successful UI state", async () => {

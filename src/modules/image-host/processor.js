@@ -4,13 +4,15 @@ const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const sharp = require('sharp');
-const { ROOT_DIR } = require('../../core/config');
+const { ROOT_DIR, resolveWatermarkStyle } = require('../../core/config');
 const { NEEDS_TRANSCODE_EXTS, isPathWithin } = require('../../core/file-security');
 const { createTaskQueue } = require('../../core/task-queue');
+const { installedWatermarkFonts } = require('./watermark-fonts');
 
 const execFileAsync = promisify(execFile);
 const TRANSCODE_TIMEOUT_MS = 30000;
 const TRANSCODE_MAX_BUFFER = 4 * 1024 * 1024;
+const TILE_SPACING = new Map([['sparse', 1.45], ['normal', 1], ['dense', 0.72]]);
 const scheduleImage = createTaskQueue(2);
 const imageJobs = new Map();
 const pathGenerations = new Map();
@@ -28,9 +30,10 @@ function invalidateProcessingPaths(paths = []) {
 }
 
 const sourceSignature = stat => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}`;
-function runImageCacheJob(rawPath, cachePath, build, generation = cacheGeneration) {
+function runImageCacheJob(rawPath, cachePath, build, generation = cacheGeneration, variant = '') {
+  const signatureFor = stat => sourceSignature(stat) + variant;
   const pathGen = pathGenerations.get(cachePath) || 0;
-  const key = `${generation}:${pathGen}:${cachePath}`;
+  const key = `${generation}:${pathGen}:${cachePath}${variant}`;
   if (imageJobs.has(key)) return imageJobs.get(key);
   const isCurrent = () => generation === cacheGeneration && (pathGenerations.get(cachePath) || 0) === pathGen;
   const assertCurrent = () => {
@@ -47,7 +50,7 @@ function runImageCacheJob(rawPath, cachePath, build, generation = cacheGeneratio
       fs.promises.readFile(cachePath + '.source', 'utf8').catch(() => null)
     ]);
     assertCurrent();
-    if (fastCached && fastCached.size > 0 && fastSaved === sourceSignature(fastRawStat)) {
+    if (fastCached && fastCached.size > 0 && fastSaved === signatureFor(fastRawStat)) {
       return cachePath;
     }
 
@@ -56,7 +59,7 @@ function runImageCacheJob(rawPath, cachePath, build, generation = cacheGeneratio
       const rawStat = await fs.promises.stat(rawPath);
       const cached = await fs.promises.stat(cachePath).catch(() => null);
       assertCurrent();
-      const signature = sourceSignature(rawStat);
+      const signature = signatureFor(rawStat);
       const saved = await fs.promises.readFile(cachePath + '.source', 'utf8').catch(() => null);
       if (cached && cached.size > 0 && saved === signature) return cachePath;
       await fs.promises.mkdir(path.dirname(cachePath), { recursive: true });
@@ -64,7 +67,7 @@ function runImageCacheJob(rawPath, cachePath, build, generation = cacheGeneratio
       try {
         await build(temp);
         assertCurrent();
-        if (sourceSignature(fs.statSync(rawPath)) !== signature) throw Object.assign(new Error('Source image changed; retry this request'),{status:503});
+        if (signatureFor(fs.statSync(rawPath)) !== signature) throw Object.assign(new Error('Source image changed; retry this request'),{status:503});
         fs.writeFileSync(temp + '.source', signature);
         fs.renameSync(temp, cachePath);
         fs.renameSync(temp + '.source', cachePath + '.source');
@@ -204,17 +207,13 @@ function escapeXml(str) {
     .replace(/"/g, '&quot;');
 }
 
-const WEB_SAFE_FONTS = {
-  system: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', 'Source Han Sans SC', 'Noto Sans CJK SC', 'WenQuanYi Micro Hei', 'WenQuanYi Zen Hei', 'Helvetica Neue', Arial, sans-serif",
-  pingfang: "'PingFang SC', 'Microsoft YaHei', 'Source Han Sans SC', 'Noto Sans CJK SC', 'WenQuanYi Micro Hei', 'WenQuanYi Zen Hei', 'Hiragino Sans GB', sans-serif",
-  arial: "Arial, Helvetica, 'Nimbus Sans L', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif",
-  impact: "Impact, 'Arial Black', Charcoal, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif",
-  georgia: "Georgia, 'Times New Roman', Times, 'Songti SC', 'SimSun', 'Noto Serif CJK SC', serif",
-  courier: "'Courier New', Courier, Monaco, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace"
-};
+const SYSTEM_FONT_STACK = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', 'Source Han Sans SC', 'Noto Sans CJK SC', 'WenQuanYi Micro Hei', 'WenQuanYi Zen Hei', 'Helvetica Neue', Arial, sans-serif";
 
-function resolveFontFamily(fontKey) {
-  return escapeXml(WEB_SAFE_FONTS[fontKey] || WEB_SAFE_FONTS.system);
+async function resolveFontFamily(config) {
+  if (!config.watermark_enable || !['text', 'tile'].includes(config.watermark_type)) return '';
+  const key = config.watermark_font;
+  const font = key && key !== 'system' && (await installedWatermarkFonts()).find(font => font.id === key);
+  return escapeXml(font ? `'${font.family}', ${SYSTEM_FONT_STACK}` : SYSTEM_FONT_STACK);
 }
 
 /**
@@ -281,7 +280,7 @@ function calcSmartWatermarkMetrics(targetWidth, targetHeight, userMargin = 24) {
  * Generates the watermark overlay buffer supporting image, text, and tiled modes.
  * For image mode, supports smart background luminance detection (light vs. dark watermark).
  */
-async function buildWatermarkOverlay(imgCfg, targetWidth, targetHeight, basePipeline = null) {
+async function buildWatermarkOverlay(imgCfg, targetWidth, targetHeight, basePipeline, fontFamily) {
   const opacity = Math.min(1, Math.max(0.05, Number(imgCfg.watermark_opacity) || 0.65));
   const scale = Math.min(0.8, Math.max(0.05, Number(imgCfg.watermark_scale) || 0.16));
   const margin = Number(imgCfg.watermark_margin ?? 24);
@@ -381,13 +380,24 @@ async function buildWatermarkOverlay(imgCfg, targetWidth, targetHeight, basePipe
 
   // Mode 2: Repeating diagonal tiled watermark
   if (type === 'tile') {
-    const text = escapeXml(imgCfg.watermark_text || '© File Master');
+    const watermarkText = imgCfg.watermark_text || '© File Master';
+    const text = escapeXml(watermarkText);
     let textColor = imgCfg.watermark_color || '#ffffff';
     let shadowColor = 'rgba(0,0,0,0.65)';
 
     const fontSize = Math.max(16, Math.round(baseNorm * 0.026));
-    const tileW = Math.round(fontSize * Math.max(9, text.length * 0.85));
-    const tileH = Math.round(fontSize * 5.6);
+    const spacing = TILE_SPACING.get(imgCfg.watermark_tile_density) ?? 1;
+    const textUnits = [...String(watermarkText)].length;
+    const labelSize = Math.min(fontSize, targetWidth / (textUnits + 1));
+    const markPitch = labelSize * Math.max(9 * spacing, textUnits + 1.5);
+    const rowPitch = fontSize * 5.6 * spacing;
+    const angle = -28;
+    const radians = Math.abs(angle) * Math.PI / 180;
+    // Cover the canvas after rotating the entire set of rows around its center.
+    const halfWidth = (targetWidth * Math.cos(radians) + targetHeight * Math.sin(radians)) / 2;
+    const halfHeight = (targetWidth * Math.sin(radians) + targetHeight * Math.cos(radians)) / 2;
+    const columns = Math.ceil(halfWidth / markPitch);
+    const rows = Math.ceil(halfHeight / rowPitch);
     const shadowOffset = Math.max(1, Math.round(resolutionScale * 1.2));
     const shadowBlur = Math.max(2, Math.round(resolutionScale * 2.5));
 
@@ -407,17 +417,26 @@ async function buildWatermarkOverlay(imgCfg, targetWidth, targetHeight, basePipe
       }
     }
 
-    const fontFamily = resolveFontFamily(imgCfg.watermark_font);
+    const lines = [];
+    for (let row = -rows; row <= rows; row++) {
+      const offset = row % 2 === 0 ? 0 : markPitch / 2;
+      const marks = [];
+      for (let column = -columns; column <= columns; column++) {
+        marks.push(`<tspan x="${column * markPitch + offset}">${text}</tspan>`);
+      }
+      lines.push(`<text y="${row * rowPitch}">${marks.join('')}</text>`);
+    }
     const svgTile = `
-      <svg width="${tileW}" height="${tileH}" xmlns="http://www.w3.org/2000/svg">
-        <g transform="rotate(-28 ${tileW / 2} ${tileH / 2})" opacity="${opacity}">
-          <text x="50%" y="50%" dy="0.35em" dominant-baseline="central" text-anchor="middle"
-                fill="${textColor}" font-family="${fontFamily}" font-weight="bold" font-size="${fontSize}"
-                style="filter: drop-shadow(${shadowOffset}px ${shadowOffset}px ${shadowBlur}px ${shadowColor});">${text}</text>
+      <svg width="${targetWidth}" height="${targetHeight}" xmlns="http://www.w3.org/2000/svg">
+        <g transform="translate(${targetWidth / 2} ${targetHeight / 2}) rotate(${angle})"
+           dominant-baseline="central" text-anchor="middle" opacity="${opacity}"
+           fill="${textColor}" font-family="${fontFamily}" font-weight="bold" font-size="${labelSize}"
+           style="filter: drop-shadow(${shadowOffset}px ${shadowOffset}px ${shadowBlur}px ${shadowColor});">
+          ${lines.join('')}
         </g>
       </svg>
     `;
-    return { input: Buffer.from(svgTile), tile: true, top: 0, left: 0 };
+    return { input: Buffer.from(svgTile), top: 0, left: 0 };
   }
 
   // Mode 3: Corner text watermark
@@ -465,7 +484,6 @@ async function buildWatermarkOverlay(imgCfg, targetWidth, targetHeight, basePipe
     }
   }
 
-  const fontFamily = resolveFontFamily(imgCfg.watermark_font);
   const svgText = `
     <svg width="${svgW}" height="${svgH}" xmlns="http://www.w3.org/2000/svg">
       <text x="50%" y="50%" dominant-baseline="central" text-anchor="middle"
@@ -485,8 +503,9 @@ function sharedRawPreviewPath(rawFilePath, cacheFilePath) {
   return path.join(path.dirname(cacheFilePath), `${path.basename(rawFilePath)}.raw_preview.jpg`);
 }
 
-async function processAndCacheImage(rawFilePath, cacheFilePath, imgCfg) {
+async function processAndCacheImage(rawFilePath, cacheFilePath, imageConfig) {
   const generation = cacheGeneration;
+  const imgCfg = resolveWatermarkStyle(imageConfig);
   const ext = path.extname(rawFilePath).toLowerCase();
   let inputPathForSharp = rawFilePath;
 
@@ -494,11 +513,16 @@ async function processAndCacheImage(rawFilePath, cacheFilePath, imgCfg) {
     inputPathForSharp = await ensureTranscodedPreviewJpeg(rawFilePath, sharedRawPreviewPath(rawFilePath, cacheFilePath));
   }
 
+  const tileVariant = imgCfg.watermark_enable && imgCfg.watermark_type === 'tile'
+    ? `:tile-v4:${TILE_SPACING.get(imgCfg.watermark_tile_density) ?? 1}`
+    : '';
+  const fontFamily = await resolveFontFamily(imgCfg);
+  const fontVariant = fontFamily ? ':font:' + crypto.createHash('sha256').update(fontFamily).digest('hex') : '';
   return runImageCacheJob(rawFilePath, cacheFilePath,
-    (temp) => processImage(inputPathForSharp, temp, imgCfg), generation);
+    (temp) => processImage(inputPathForSharp, temp, imgCfg, fontFamily), generation, tileVariant + fontVariant);
 }
 
-async function processImage(inputPathForSharp, cacheFilePath, imgCfg) {
+async function processImage(inputPathForSharp, cacheFilePath, imgCfg, fontFamily) {
   const image = sharp(inputPathForSharp, { animated: true });
   const meta = await image.metadata();
 
@@ -529,7 +553,7 @@ async function processImage(inputPathForSharp, cacheFilePath, imgCfg) {
   const minWidthForWm = Number(imgCfg.watermark_min_width ?? 320);
   const hasSufficientSize = Math.max(targetWidth, targetHeight) >= minWidthForWm && Math.min(targetWidth, targetHeight) >= 120;
   if (imgCfg.watermark_enable && hasSufficientSize) {
-    const overlay = await buildWatermarkOverlay(imgCfg, targetWidth, targetHeight, pipeline);
+    const overlay = await buildWatermarkOverlay(imgCfg, targetWidth, targetHeight, pipeline, fontFamily);
     pipeline = pipeline.composite([overlay]);
   }
 
@@ -554,11 +578,12 @@ async function ensureThumbnail(rawPath, cachePath) {
 async function renderDraftPreview(rawPath, output, imageConfig) {
   let input = rawPath;
   if (NEEDS_TRANSCODE_EXTS.has(path.extname(rawPath).toLowerCase())) input = await ensureTranscodedPreviewJpeg(rawPath, output + '.jpg');
-  const config = {...imageConfig, _previewReadOnly:true};
+  const config = {...resolveWatermarkStyle(imageConfig), _previewReadOnly:true};
   if (!config.enable_optimization) {
     return sharp(input).rotate().resize({width:2048, withoutEnlargement:true}).webp({quality:90}).toFile(output);
   }
-  return scheduleImage(() => processImage(input, output, config));
+  const fontFamily = await resolveFontFamily(config);
+  return scheduleImage(() => processImage(input, output, config, fontFamily));
 }
 
 module.exports = {

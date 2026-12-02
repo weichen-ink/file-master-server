@@ -452,7 +452,10 @@ Object.assign(messages, {
   compression: ["图片压缩", "Image compression"],
   watermark: ["图片水印", "Image watermark"],
   watermarkFontTipTitle: ["中文字体依赖提示 (Linux / Docker)", "Chinese Font Requirement (Linux / Docker)"],
-  watermarkFontTipDesc: ["若服务端运行于 Linux 或 Docker 环境，文字水印需宿主机已安装中文字体（如 Noto Sans CJK 或文泉驿微米黑），否则汉字可能会被渲染为方块（□）。", "If the server runs on Linux or Docker, rendering Chinese text watermarks requires CJK fonts (e.g. Noto Sans CJK or WenQuanYi Micro Hei) installed on the system; otherwise, Chinese characters will render as tofu boxes (□)."],
+  watermarkFontTipDesc: [
+    "字体列表来自运行 File Master Server 的环境。使用中文水印时，可安装 Noto Sans CJK 等中文字体。Docker 部署请在容器内安装。",
+    "The font list comes from the environment running File Master Server. For Chinese watermarks, install a CJK font such as Noto Sans CJK inside the container if you use Docker.",
+  ],
   unsavedCount: ["{count} 项设置未保存", "{count} unsaved {count|section|sections}"],
   uploadDrop: [
     "在此拖入或粘贴文件，也可以选择文件。",

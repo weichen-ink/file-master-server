@@ -20,8 +20,14 @@ const { queryCatalog } = require('../catalog-query');
 const { serializeMutation, mutateAssets } = require('../mutation-queue');
 const { trashAsset, listTrashEntries, publicTrashEntries, findTrash, restoreTrash, deleteTrash } = require('../trash');
 const { renderDraftPreview, ensureThumbnail } = require('../processor');
+const { installedWatermarkFonts } = require('../watermark-fonts');
 
 const { renameAsset } = require('../rename');
+
+const PREVIEW_SAMPLES = new Map([
+  ['light', 'light.jpg'],
+  ['dark', 'dark.jpg']
+]);
 
 let integrityCheck = { state: 'idle', checked: 0, matched: 0, issues: [] };
 let integrityController = null;
@@ -150,17 +156,29 @@ function registerManageRoutes(app) {
     try { const result=deleteTrash(req.params.id); appendAuditLog({action:'permanent_delete',ip:getClientIp(req),trashId:req.params.id}); res.json(result); }
     catch(error) { res.status(error.status || 500).json({error:error.message}); }
   }));
+  app.get('/api/modules/image-host/watermark-fonts', requireAdmin, async (_req, res) => {
+    const fonts = await installedWatermarkFonts();
+    res.set('Cache-Control', 'no-store').json({ fonts: fonts.map(({ id, label }) => ({ id, label })) });
+  });
+
   let previewJobs = 0;
   app.post('/api/modules/image-host/preview', requireAdmin, async (req,res) => {
     if (previewJobs >= 2) return res.status(429).set('Retry-After','1').json({error:'Preview is busy. Try again shortly.'});
     let dir;
     previewJobs++;
     try {
-      const {year,month,filename} = req.body || {};
-      if (!isValidYearSeg(year) || !isValidMonthSeg(month) || sanitizeSegment(filename) !== filename || !isAllowedAttachmentFile(filename)) return res.status(400).json({error:'Invalid preview file'});
-      const raw = path.join(RAW_DIR,year,month,filename);
-      if (!isPathWithin(fs.realpathSync(raw),fs.realpathSync(RAW_DIR))) return res.status(403).json({error:'Invalid preview path'});
-      const config = prepareConfigPatch({image_host:req.body.image_host || {}}).config;
+      const { sample, year, month, filename, image_host: imageHost } = req.body || {};
+      let raw;
+      if (sample !== undefined) {
+        const sampleFile = PREVIEW_SAMPLES.get(sample);
+        if (!sampleFile) return res.status(400).json({ error: 'Invalid preview sample' });
+        raw = path.join(__dirname, '../preview-samples', sampleFile);
+      } else {
+        if (!isValidYearSeg(year) || !isValidMonthSeg(month) || sanitizeSegment(filename) !== filename || !isAllowedAttachmentFile(filename)) return res.status(400).json({error:'Invalid preview file'});
+        raw = path.join(RAW_DIR, year, month, filename);
+        if (!isPathWithin(fs.realpathSync(raw), fs.realpathSync(RAW_DIR))) return res.status(403).json({error:'Invalid preview path'});
+      }
+      const config = prepareConfigPatch({ image_host: imageHost || {} }).config;
       fs.mkdirSync(UPLOAD_TMP_DIR,{recursive:true});
       dir=fs.mkdtempSync(path.join(UPLOAD_TMP_DIR,'draft-preview-'));
       const output=path.join(dir,'preview.webp');

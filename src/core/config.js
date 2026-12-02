@@ -17,6 +17,27 @@ const DATA_DIR = path.join(ROOT_DIR, 'data');
 const STORAGE_DIR = path.join(ROOT_DIR, 'storage');
 const TRASH_DIR = path.join(STORAGE_DIR, 'trash');
 const UPLOAD_TMP_DIR = path.join(STORAGE_DIR, 'tmp');
+const POSITIONED_WATERMARK_FIELDS = ['pos', 'scale', 'margin', 'opacity', 'min_width'];
+const TEXT_WATERMARK_FIELDS = ['text', 'font', 'color', 'color_dark'];
+const WATERMARK_STYLE_FIELDS = {
+  image: POSITIONED_WATERMARK_FIELDS,
+  text: [...TEXT_WATERMARK_FIELDS, ...POSITIONED_WATERMARK_FIELDS],
+  tile: [...TEXT_WATERMARK_FIELDS, 'opacity', 'min_width']
+};
+const scopedWatermarkKey = (style, field) => `watermark_${style}_${field === 'text' ? 'content' : field}`;
+
+function resolveWatermarkStyle(config) {
+  const style = config.watermark_type || 'image';
+  const fields = Object.hasOwn(WATERMARK_STYLE_FIELDS, style) ? WATERMARK_STYLE_FIELDS[style] : [];
+  const effective = { ...config };
+  for (const field of fields) {
+    const value = config[scopedWatermarkKey(style, field)];
+    if (value !== undefined && value !== null) effective['watermark_' + field] = value;
+  }
+  return effective;
+}
+
+const WATERMARK_TILE_DENSITIES = ['sparse', 'normal', 'dense'];
 const OFFICIAL_UPSTREAM_REPO = 'https://github.com/weichen-ink/file-master-server.git';
 
 let cachedConfig = null;
@@ -79,6 +100,7 @@ image_host:
   max_width: 1920
   watermark_enable: true
   watermark_type: image
+  watermark_tile_density: normal
   watermark_pos: bottom-right
   watermark_opacity: 0.65
   watermark_scale: 0.16
@@ -180,6 +202,9 @@ function normalizeParsedConfig(parsed = {}, needsSetup = false) {
       rename_alias_days: Number.isInteger(Number(img.rename_alias_days)) && Number(img.rename_alias_days)>=1 && Number(img.rename_alias_days)<=365 ? Number(img.rename_alias_days) : 7,
       trash_retention_days: Number.isInteger(Number(img.trash_retention_days)) && Number(img.trash_retention_days)>=0 && Number(img.trash_retention_days)<=3650 ? Number(img.trash_retention_days) : 0,
       upload_rate_limit: img.upload_rate_limit !== undefined ? Number(img.upload_rate_limit) : 1200,
+      watermark_tile_density: WATERMARK_TILE_DENSITIES.includes(img.watermark_tile_density)
+        ? img.watermark_tile_density
+        : 'normal',
       watermark_image: safeWatermarkImg,
       watermark_image_dark: safeWatermarkDark,
       watermark_auto_contrast: img.watermark_auto_contrast !== false
@@ -444,6 +469,11 @@ function prepareRawConfigYaml(rawText, passedExistingCfg = null) {
     throw new Error('Recycle bin auto-purge retention must be a whole number from 0 to 3650 days');
   }
 
+  if (parsed.image_host?.watermark_tile_density !== undefined &&
+      !WATERMARK_TILE_DENSITIES.includes(parsed.image_host.watermark_tile_density)) {
+    throw new Error('Watermark tile density must be sparse, normal, or dense');
+  }
+
   if(parsed.language !== undefined && !['en','zh','en-US','zh-CN'].includes(parsed.language))throw new Error('Terminal language must be en or zh');
   if(parsed.monitoring !== undefined)validateMonitoring(parsed.monitoring);
   const existingCfg = passedExistingCfg || (isConfigInitialized() ? getConfig() : null);
@@ -516,6 +546,7 @@ const IMAGE_PROCESSING_CONFIG_KEYS = [
   'max_width',
   'watermark_enable',
   'watermark_type',
+  'watermark_tile_density',
   'watermark_pos',
   'watermark_opacity',
   'watermark_scale',
@@ -527,7 +558,9 @@ const IMAGE_PROCESSING_CONFIG_KEYS = [
   'watermark_text',
   'watermark_color',
   'watermark_color_dark',
-  'watermark_font'
+  'watermark_font',
+  ...Object.entries(WATERMARK_STYLE_FIELDS).flatMap(([style, fields]) =>
+    fields.map(field => scopedWatermarkKey(style, field)))
 ];
 
 /**
@@ -642,6 +675,7 @@ module.exports = {
   prepareEditorConfigYaml,
   configurationChanges,
   validateWatermarkImagePath,
+  resolveWatermarkStyle,
   prepareRawConfigYaml,
   prepareConfigPatch,
   writePreparedConfig,

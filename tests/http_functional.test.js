@@ -333,6 +333,111 @@ test('HTTP functional regression across platform, assets, shares and recovery', 
     await patch({ image_host: { pub_secret_path: 'pub', raw_secret_path: 'raw' } });
   });
 
+  await t.test('Default and explicit watermark styles use independent settings', async () => {
+    const current = getConfig().image_host;
+    const endpoint = '/api/modules/image-host/preview';
+    const styleOptions = {
+      watermark_enable: true, watermark_type: 'text', watermark_auto_contrast: false,
+      watermark_color: '#ffffff', watermark_text: 'Legacy', watermark_min_width: 10,
+      watermark_text_content: 'Corner', watermark_text_pos: 'top-left',
+      watermark_tile_content: 'Tiled', watermark_tile_density: 'dense'
+    };
+    const getImage = async (suffix = '') => {
+      const result = await call(asset.pubUrl + suffix);
+      assert.equal(result.status, 200);
+      return result.buffer;
+    };
+    await patch({ image_host: styleOptions });
+    try {
+      const corner = await getImage();
+      assert.deepEqual(await getImage('?wm=text'), corner);
+      const tile = await getImage('?wm=tile');
+      assert.notDeepEqual(tile, corner);
+      const preview = await call(endpoint, {
+        method: 'POST', headers: admin(), json: { ...asset, image_host: { watermark_type: 'tile' } }
+      });
+      assert.equal(preview.status, 200);
+      assert.deepEqual(preview.buffer, tile);
+      await patch({ image_host: { watermark_tile_content: 'New tile' } });
+      assert.notDeepEqual(await getImage('?wm=tile'), tile);
+      assert.deepEqual(await getImage(), corner);
+      await patch({ image_host: { watermark_enable: false } });
+      assert.deepEqual(await getImage(), await getImage('?wm=0'));
+      assert.deepEqual(await getImage('?wm=text'), corner);
+    } finally {
+      await patch({ image_host: {
+        ...current, watermark_text_content: null, watermark_text_pos: null, watermark_tile_content: null
+      } });
+    }
+  });
+
+  await t.test('Tiled density affects previews and rebuilds the same public URL after saving', async () => {
+    const endpoint = '/api/modules/image-host/preview';
+    const publicUrl = asset.pubUrl + '?wm=tile';
+    const tileOptions = {
+      watermark_enable: true, watermark_type: 'tile', watermark_text: 'TEST',
+      watermark_auto_contrast: false, watermark_color: '#ffffff', watermark_opacity: 1,
+      max_width: 0, watermark_min_width: 10, webp_quality: 100
+    };
+    const setDensity = (watermark_tile_density) => ({ ...tileOptions, watermark_tile_density });
+    const previewDensity = async (density) => {
+      const result = await call(endpoint, { method: 'POST', headers: admin(), json: { ...asset, image_host: setDensity(density) } });
+      assert.equal(result.status, 200);
+      return result.buffer;
+    };
+    const countMarks = async (buffer) => {
+      const pixels = await sharp(buffer).greyscale().raw().toBuffer();
+      return pixels.reduce((count, brightness) => count + (brightness > 180), 0);
+    };
+    const sparse = await previewDensity('sparse');
+    const standard = await previewDensity('normal');
+    const dense = await previewDensity('dense');
+    const [sparseCount, standardCount, denseCount] = await Promise.all([sparse, standard, dense].map(countMarks));
+    assert.ok(sparseCount > 0 && sparseCount < standardCount && standardCount < denseCount);
+
+    const previous = getConfig().image_host;
+    try {
+      await patch({ image_host: setDensity('sparse') });
+      const first = await call(publicUrl);
+      assert.equal(first.status, 200);
+      assert.deepEqual(first.buffer, sparse);
+      await patch({ image_host: { watermark_tile_density: 'dense' } });
+      const second = await call(publicUrl);
+      assert.equal(second.status, 200);
+      assert.deepEqual(second.buffer, dense);
+    } finally {
+      await patch({ image_host: previous });
+    }
+  });
+
+  await t.test('The watermark font list exposes only selectable families to administrators', async () => {
+    const endpoint = '/api/modules/image-host/watermark-fonts';
+    assert.equal((await call(endpoint, { headers: api })).status, 401);
+    const response = await call(endpoint, { headers: admin() });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const { installedWatermarkFonts } = require('../src/modules/image-host/watermark-fonts');
+    assert.deepEqual(response.data.fonts, (await installedWatermarkFonts()).map(({ id, label }) => ({ id, label })));
+  });
+
+  await t.test('Bundled watermark samples render without a library path', async () => {
+    const endpoint = '/api/modules/image-host/preview';
+    const request = (sample, style = 'tile') => call(endpoint, {
+      method: 'POST', headers: admin(), json: {
+        sample, image_host: { watermark_type: style, watermark_enable: true, max_width: 0 }
+      }
+    });
+    for (const sample of ['light', 'dark']) {
+      const response = await request(sample);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      const info = await sharp(response.buffer).metadata();
+      assert.equal(info.format, 'webp');
+      assert.deepEqual([info.width, info.height], [768, 960]);
+    }
+    assert.equal((await request('unknown')).status, 400);
+  });
+
   await t.test('Draft image preview reflects unsaved parameters without changing config, originals or caches', async () => {
     const endpoint='/api/modules/image-host/preview';
     assert.equal((await call(endpoint,{method:'POST',headers:api,json:{...asset}})).status,401);

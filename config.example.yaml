@@ -61,6 +61,7 @@ image_host:
   max_width: 1920 # Maximum width constraint for optimized images (0 for unlimited)
   watermark_enable: true # Enable dynamic watermarking: true | false
   watermark_type: image # Mode: image (PNG) | text (rendered text) | tile (repeating diagonal)
+  watermark_tile_density: normal # Tile spacing: sparse | normal | dense
   watermark_pos: bottom-right # Position: bottom-right | bottom-left | top-right | top-left | center
   watermark_opacity: 0.65 # Watermark opacity (0.1 - 1.0)
   watermark_scale: 0.16 # Watermark width relative to target image (0.16 = 16%)

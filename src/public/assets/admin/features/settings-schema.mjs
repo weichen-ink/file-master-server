@@ -18,8 +18,63 @@ const bool = (key, label, extra) =>
   );
 const number = (key, label, min, max, step = 1, extra) =>
   field(key, label, "number", { min, max, step, ...extra });
-const wm = (d) => d.watermark_enable;
-const textWm = (d) => wm(d) && d.watermark_type !== "image";
+
+export const watermarkStyles = [
+  ["image", "optWatermarkImg"],
+  ["text", "optWatermarkText"],
+  ["tile", "optWatermarkTile"],
+];
+
+const styleField = (style, def) => {
+  const suffix = def.key.slice("watermark_".length);
+  return {
+    ...def,
+    key: `watermark_${style}_${suffix === "text" ? "content" : suffix}`,
+    legacyKey: def.key,
+  };
+};
+const position = select("watermark_pos", "lblWatermarkPos", [
+  ["bottom-right", "optPosBottomRight"],
+  ["bottom-left", "optPosBottomLeft"],
+  ["top-right", "optPosTopRight"],
+  ["top-left", "optPosTopLeft"],
+  ["center", "optPosCenter"],
+]);
+const scale = number("watermark_scale", "lblWatermarkScale", 0.01, 1, 0.01, { required: true });
+const margin = number("watermark_margin", "lblWatermarkMargin", 0, 10000, 1, { required: true });
+const opacity = number("watermark_opacity", "lblWatermarkOpacity", 0.1, 1, 0.01, { required: true });
+const minWidth = number("watermark_min_width", "lblWatermarkMinWidth", 0, 100000, 1, { required: true });
+const positionedFields = [position, scale, opacity, margin, minWidth];
+const textFields = [
+  field("watermark_text", "lblWatermarkText"),
+  select("watermark_font", "lblWatermarkFont", [["system", "optFontSystem"]]),
+  field("watermark_color", "lblWatermarkColorLight"),
+  field("watermark_color_dark", "lblWatermarkColorDark"),
+];
+
+export const watermarkDefaults = [
+  bool("watermark_enable", "lblWatermarkEnable"),
+  select("watermark_type", "lblWatermarkType", watermarkStyles),
+  bool("watermark_auto_contrast", "lblWatermarkAutoContrast"),
+];
+export const watermarkStyleFields = {
+  image: [
+    field("watermark_image", "lblWatermarkImageLight"),
+    field("watermark_image_dark", "lblWatermarkImageDark"),
+    ...positionedFields.map(def => styleField("image", def)),
+  ],
+  text: [...textFields, ...positionedFields].map(def => styleField("text", def)),
+  tile: [
+    ...textFields.map(def => styleField("tile", def)),
+    select("watermark_tile_density", "lblWatermarkTileDensity", [
+      ["sparse", "optTileDensitySparse"],
+      ["normal", "optTileDensityNormal"],
+      ["dense", "optTileDensityDense"],
+    ], { defaultValue: "normal" }),
+    ...[opacity, minWidth].map(def => styleField("tile", def)),
+  ],
+};
+
 export const schemas = {
   general: [
     select("language", "lblServerLanguage", [
@@ -56,65 +111,8 @@ export const schemas = {
     number("max_width", "lblMaxWidth", 0, 100000, 1, {
       when: (d) => d.enable_optimization,
     }),
-    bool("watermark_enable", "lblWatermarkEnable"),
-    select(
-      "watermark_type",
-      "lblWatermarkType",
-      [
-        ["image", "optWatermarkImg"],
-        ["text", "optWatermarkText"],
-        ["tile", "optWatermarkTile"],
-      ],
-      { when: wm },
-    ),
-    bool("watermark_auto_contrast", "lblWatermarkAutoContrast", { when: wm }),
-    field("watermark_image", "lblWatermarkImageLight", "text", {
-      when: (d) => wm(d) && d.watermark_type === "image",
-    }),
-    field("watermark_image_dark", "lblWatermarkImageDark", "text", {
-      when: (d) =>
-        wm(d) && d.watermark_type === "image" && d.watermark_auto_contrast,
-    }),
-    field("watermark_text", "lblWatermarkText", "text", { when: textWm }),
-    select(
-      "watermark_font",
-      "lblWatermarkFont",
-      [
-        ["system", "optFontSystem"],
-        ["pingfang", "optFontPingfang"],
-        ["arial", "optFontArial"],
-        ["impact", "optFontImpact"],
-        ["georgia", "optFontGeorgia"],
-        ["courier", "optFontCourier"],
-      ],
-      { when: textWm },
-    ),
-    field("watermark_color", "lblWatermarkColorLight", "text", {
-      when: textWm,
-    }),
-    field("watermark_color_dark", "lblWatermarkColorDark", "text", {
-      when: (d) => textWm(d) && d.watermark_auto_contrast,
-    }),
-    select(
-      "watermark_pos",
-      "lblWatermarkPos",
-      [
-        ["bottom-right", "optPosBottomRight"],
-        ["bottom-left", "optPosBottomLeft"],
-        ["top-right", "optPosTopRight"],
-        ["top-left", "optPosTopLeft"],
-        ["center", "optPosCenter"],
-      ],
-      { when: wm },
-    ),
-    number("watermark_scale", "lblWatermarkScale", 0.01, 1, 0.01, { when: wm }),
-    number("watermark_opacity", "lblWatermarkOpacity", 0.1, 1, 0.01, {
-      when: wm,
-    }),
-    number("watermark_margin", "lblWatermarkMargin", 0, 10000, 1, { when: wm }),
-    number("watermark_min_width", "lblWatermarkMinWidth", 0, 100000, 1, {
-      when: wm,
-    }),
+    ...watermarkDefaults,
+    ...Object.values(watermarkStyleFields).flat(),
   ],
   backup: [
     bool("enabled", "lblBackupEnabled"),
@@ -193,9 +191,9 @@ export function sectionValues(name, cfg) {
       ? cfg.backup
       : cfg;
   const result = Object.fromEntries(
-    (schemas[name] || []).map(({ key, type, boolean, numeric, options }) => [
+    (schemas[name] || []).map(({ key, type, boolean, numeric, options, defaultValue, legacyKey }) => [
       key,
-      source?.[key] ??
+      source?.[key] ?? source?.[legacyKey] ?? defaultValue ??
         (boolean
           ? false
           : type === "number"
@@ -227,9 +225,11 @@ export function sectionValues(name, cfg) {
     Object.assign(result, {password: "", api_token: ""});
   return result;
 }
-export function sectionPatch(name, values) {
+export function sectionPatch(name, values, baseline) {
   const allowed = Object.fromEntries(
-    schemas[name].map(({ key }) => [key, values[key]]),
+    schemas[name]
+      .filter(({ key, legacyKey }) => !legacyKey || !baseline || values[key] !== baseline[key])
+      .map(({ key }) => [key, values[key]]),
   );
   if (["media", "compression", "watermark"].includes(name))
     return { image_host: allowed };
