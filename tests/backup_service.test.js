@@ -361,3 +361,72 @@ test('Invalid backup state blocks execution and mid-job corruption remains intac
     if(before)fs.writeFileSync(state,before);else fs.rmSync(state,{force:true});
   }
 });
+
+test('probeRclone distinguishes missing binary from timeout, retries timeout, and preserves real errors in backup logs', { skip: process.platform === 'win32' }, async (t) => {
+  const { probeRclone } = require('../src/core/backup-service');
+  const toolsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-rclone-probe-'));
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-rclone-empty-'));
+  const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-rclone-backup-'));
+  const originalPath = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = originalPath;
+    setConfigOverride(null);
+    fs.rmSync(toolsDir, { recursive: true, force: true });
+    fs.rmSync(emptyDir, { recursive: true, force: true });
+    fs.rmSync(backupDir, { recursive: true, force: true });
+  });
+
+  // 1. Missing binary -> ENOENT (installed: false)
+  process.env.PATH = emptyDir;
+  const missing = await probeRclone({ timeoutMs: 800, attempts: 2 });
+  assert.equal(missing.available, false);
+  assert.equal(missing.installed, false);
+  assert.equal(missing.code, 'ENOENT');
+
+  // 2. First attempt times out, second succeeds -> retries and succeeds
+  const countFile = path.join(toolsDir, 'attempts.txt');
+  fs.writeFileSync(path.join(toolsDir, 'rclone'), `#!${process.execPath}
+const fs = require('node:fs');
+const file = ${JSON.stringify(countFile)};
+const count = (fs.existsSync(file) ? Number(fs.readFileSync(file, 'utf8')) : 0) + 1;
+fs.writeFileSync(file, String(count));
+if (count === 1) {
+  setTimeout(() => process.exit(0), 3000);
+} else {
+  process.stdout.write('rclone v1.68.0\\n');
+  process.exit(0);
+}
+`, { mode: 0o755 });
+  process.env.PATH = toolsDir + path.delimiter + originalPath;
+  const retried = await probeRclone({ timeoutMs: 800, attempts: 2 });
+  assert.equal(retried.available, true);
+  assert.equal(retried.installed, true);
+  assert.equal(Number(fs.readFileSync(countFile, 'utf8')), 2);
+
+  // 3. Persistent timeout -> installed: true, code: ETIMEDOUT
+  fs.writeFileSync(path.join(toolsDir, 'rclone'), `#!${process.execPath}
+setTimeout(() => process.exit(0), 3000);
+`, { mode: 0o755 });
+  const timedOut = await probeRclone({ timeoutMs: 500, attempts: 2 });
+  assert.equal(timedOut.available, false);
+  assert.equal(timedOut.installed, true);
+  assert.equal(timedOut.code, 'ETIMEDOUT');
+  assert.match(timedOut.reason, /timed out/i);
+
+  // 4. Non-ENOENT probe error in performBackup is logged accurately (not "rclone not installed")
+  fs.writeFileSync(path.join(toolsDir, 'rclone'), `#!${process.execPath}
+process.stderr.write('simulated rclone config error\\n');
+process.exit(2);
+`, { mode: 0o755 });
+  setConfigOverride({
+    ...getConfig(),
+    backup: { enabled: false, local_dir: backupDir, retention: 2, rclone_target: 'remote:backups', bark_url: '' }
+  });
+  const res = await performBackup({ manual: true });
+  assert.equal(res.success, true);
+  assert.equal(res.rcloneSuccess, false);
+  assert.match(res.rcloneError, /simulated rclone config error/);
+  assert.doesNotMatch(res.rcloneError, /未安装/);
+  assert.ok(res.logs.some((line) => line.includes('[Rclone] Skipped upload: simulated rclone config error')));
+  assert.equal(res.logs.some((line) => line.includes('rclone not installed')), false);
+});

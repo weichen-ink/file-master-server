@@ -119,13 +119,50 @@ async function sendBarkNotification({ barkUrl, title, body, isError = false }) {
   }
 }
 
-async function checkRcloneInstalled() {
-  try {
-    await execFileAsync('rclone', ['version'], { timeout: 4000 });
-    return true;
-  } catch {
-    return false;
+const RCLONE_CHECK_TIMEOUT_MS = 15000;
+const RCLONE_CHECK_ATTEMPTS = 2;
+
+async function probeRclone({ timeoutMs = RCLONE_CHECK_TIMEOUT_MS, attempts = RCLONE_CHECK_ATTEMPTS } = {}) {
+  const maxAttempts = Math.max(1, Number(attempts) || 1);
+  let lastResult = { available: false, installed: false, code: 'ERROR', reason: 'rclone check failed' };
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await execFileAsync('rclone', ['version'], { timeout: timeoutMs });
+      return { available: true, installed: true, code: null, reason: null };
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        return { available: false, installed: false, code: 'ENOENT', reason: 'rclone not installed' };
+      }
+
+      const timedOut = Boolean(err && (err.killed || err.code === 'ETIMEDOUT' || err.signal === 'SIGTERM'));
+      if (timedOut) {
+        lastResult = {
+          available: false,
+          installed: true,
+          code: 'ETIMEDOUT',
+          reason: `rclone version timed out after ${timeoutMs}ms`
+        };
+        if (attempt < maxAttempts) continue;
+        return lastResult;
+      }
+
+      const detail = String(err?.stderr || err?.message || 'rclone check failed').trim();
+      return {
+        available: false,
+        installed: true,
+        code: err?.code || 'ERROR',
+        reason: detail
+      };
+    }
   }
+
+  return lastResult;
+}
+
+async function checkRcloneInstalled(options) {
+  const probe = await probeRclone(options);
+  return probe.available;
 }
 
 async function testBarkNotification(barkUrl) {
@@ -146,9 +183,12 @@ async function testBarkNotification(barkUrl) {
 
 async function testRcloneTarget(target) {
   const cleanTarget = assertSafeRcloneTarget(target);
-  const installed = await checkRcloneInstalled();
-  if (!installed) {
-    throw new Error('服务器未检测到 rclone 命令行工具。请确认在服务器终端已安装 rclone。');
+  const probe = await probeRclone();
+  if (!probe.available) {
+    if (!probe.installed) {
+      throw new Error('服务器未检测到 rclone 命令行工具。请确认在服务器终端已安装 rclone。');
+    }
+    throw new Error(`Rclone 环境检测失败: ${probe.reason}`);
   }
 
   try {
@@ -528,8 +568,8 @@ async function performBackup({ manual = false } = {}) {
     let rcloneError = null;
 
     if (rcloneTarget) {
-      const hasRclone = await checkRcloneInstalled();
-      if (hasRclone) {
+      const rcloneProbe = await probeRclone();
+      if (rcloneProbe.available) {
         try {
           await syncAndRotateRclone(archivePath, rcloneTarget, retentionLimit, logStep);
           rcloneSuccess = true;
@@ -538,10 +578,14 @@ async function performBackup({ manual = false } = {}) {
           rcloneError = rErr.message;
           logStep(`[Rclone] Upload failed: ${rErr.message}`);
         }
-      } else {
+      } else if (!rcloneProbe.installed) {
         rcloneSuccess = false;
         rcloneError = '服务器未安装 rclone 命令行工具';
         logStep(`[Rclone] Skipped upload: rclone not installed`);
+      } else {
+        rcloneSuccess = false;
+        rcloneError = `rclone 检测异常: ${rcloneProbe.reason}`;
+        logStep(`[Rclone] Skipped upload: ${rcloneProbe.reason}`);
       }
     }
 
@@ -696,6 +740,7 @@ module.exports = {
   sendBarkNotification,
   testBarkNotification,
   testRcloneTarget,
+  probeRclone,
   checkRcloneInstalled,
   getBackupStatus,
   resolveBackupDir,
